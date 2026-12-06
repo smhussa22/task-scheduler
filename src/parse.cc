@@ -1,30 +1,32 @@
 #include "LogEntry.hh"
 
-#include <fstream>
 #include <iostream>
 #include <optional>
+#include <string>
 
 int main()
 {
 
-    std::ifstream log { "../data/small.log" };
-    if (!log)
-    {
-        std::cerr << "couldn't open file";
-        return 1;
-    }
+    std::ios::sync_with_stdio(false);
+    std::cin.tie(nullptr);
 
-    std::string line{};
-    while (std::getline(log, line))
+    std::string line;
+    size_t parsed { 0 }, skipped { 0 };
+
+    while (std::getline(std::cin, line))
     {
         std::optional<maroof::LogEntry> entry { maroof::parse(line) };
         if (!entry)
         {
-            std::cerr << "couldn't parse: " << line;
-            return 1;
+            ++skipped;
+            std::cerr << "couldn't parse: " << line << '\n';
+            continue;
         }
-        std::cout << *entry << '\n'; 
-        
+
+        ++parsed;
+        std::cout << *entry << '\n';
     }
+
+    std::cerr << "parsed " << parsed << " lines, skipped " << skipped << '\n';
 
 }
