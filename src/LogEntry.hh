@@ -12,6 +12,8 @@
 #include <cstring>
 #include <charconv>
 #include <iostream>
+#include <concepts>
+#include <unordered_map>
 
 // represents a log in combined log format
 // IP - - [dd/Mon/yyyy:HH:MM:SS -0500] "METHOD /path HTTP/1.1" STATUS BYTES "REFERRER" "USER-AGENT" LATENCY
@@ -25,12 +27,12 @@ namespace maroof
         std::string request_method {};
         std::string request_path {};
         std::string request_protocol {};
-        uint16_t status {};
-        uint64_t object_size {};
+        std::uint16_t status {};
+        std::uint64_t object_size {};
         std::string referrer {}; // site that the client reports being referred from
         std::string user_agent {}; // user agent http request header
         double latency {}; // time in seconds the server spent handling that request
-    
+
         friend std::ostream& operator<<(std::ostream& os, const LogEntry& entry)
         {
             char ip[INET_ADDRSTRLEN];
@@ -40,7 +42,27 @@ namespace maroof
                   << entry.request_protocol << '\t' << entry.status << '\t' << entry.object_size << '\t' << entry.referrer << '\t'
                   << entry.user_agent << '\t' << entry.latency;
         }
+
     };
+
+    // which field of a LogEntry to look at
+    enum class Field { ip, time, method, path, status, bytes, latency };
+
+    // how to compare it
+    enum class Op { eq, ne, lt, le, gt, ge };
+
+    // "field op value", e.g. status >= 500.
+    // number is used by time, status, bytes and latency. text is used by ip, method and path.
+    struct Condition
+    {
+
+        Field field {};
+        Op op {};
+        double number {};
+        std::string text {};
+
+    };
+
 }
 
 namespace
@@ -158,6 +180,8 @@ namespace
         return inside;
     }
 
+    // skips leading spaces, returns everything up to the next space, and moves s past it.
+    // returns an empty view if there is nothing left.
     std::string_view _next_token(std::string_view& s)
     {
         size_t start { s.find_first_not_of(' ') };
@@ -172,6 +196,30 @@ namespace
         std::string_view token { s.substr(0, end) };
         s.remove_prefix(end == std::string_view::npos ? s.size() : end);
         return token;
+    }
+
+    // applies a comparison operator to two values of the same type.
+    // only for double (time, status, bytes, latency) and std::string (ip, method, path).
+    // returns true when "left op right" holds, e.g. _compare(Op::ge, 503.0, 500.0) is true.
+    // note: == and != on doubles are only reliable for whole numbers (status, bytes), not latency.
+    template <typename T> requires std::same_as<T, double> || std::same_as<T, std::string>
+    auto _compare(maroof::Op op, const T& left, const T& right) -> bool
+    {
+
+        switch (op)
+        {
+
+            case maroof::Op::eq: return left == right;
+            case maroof::Op::ne: return left != right;
+            case maroof::Op::lt: return left < right;
+            case maroof::Op::le: return left <= right;
+            case maroof::Op::gt: return left > right;
+            case maroof::Op::ge: return left >= right;
+
+        }
+
+        return false;
+
     }
 
 }
@@ -284,6 +332,89 @@ namespace maroof
 
         return entry;
 
+    }
+
+    // does this entry satisfy the condition? e.g. status >= 500, or method == "POST".
+    inline bool matches(const LogEntry& entry, const Condition& condition)
+    {
+
+        switch (condition.field)
+        {
+
+            case Field::ip:
+            {
+                char ip[INET_ADDRSTRLEN];
+                ::inet_ntop(AF_INET, &entry.ipv4_address, ip, sizeof(ip));
+                return _compare(condition.op, std::string { ip }, condition.text);
+            }
+            case Field::time:
+                return _compare(condition.op, static_cast<double>(entry.time), condition.number);
+            case Field::method:
+                return _compare(condition.op, entry.request_method, condition.text);
+            case Field::path:
+                return _compare(condition.op, entry.request_path, condition.text);
+            case Field::status:
+                return _compare(condition.op, static_cast<double>(entry.status), condition.number);
+            case Field::bytes:
+                return _compare(condition.op, static_cast<double>(entry.object_size), condition.number);
+            case Field::latency:
+                return _compare(condition.op, entry.latency, condition.number);
+
+        }
+
+        return false;
+
+    }
+
+    // counts how many times a value of a field appears in a log file
+    // e.g. count how many times a status 200 appears in a log file.
+    inline uint64_t count(std::istream& log_file_in, const Condition& condition)
+    {
+        uint64_t count { 0 };
+        std::string line;
+        while (std::getline(log_file_in, line))
+        {
+            std::optional<LogEntry> entry { parse(line) };
+            if (entry && matches(*entry, condition))
+            {
+                ++count;
+            }
+        }
+        return count;
+    }
+
+    // the entry's value for that field, as text. this is the key to count under
+    inline std::string key_of(const LogEntry& entry, Field field)
+    {
+
+        switch (field)
+        {
+
+            case Field::ip:
+            {
+                char ip[INET_ADDRSTRLEN];
+                ::inet_ntop(AF_INET, &entry.ipv4_address, ip, sizeof(ip));
+                return ip;
+            }
+
+            case Field::time: return std::to_string(entry.time);
+            case Field::method:  return entry.request_method;
+            case Field::path: return entry.request_path;
+            case Field::status: return std::to_string(entry.status);
+            case Field::bytes: return std::to_string(entry.object_size);
+            case Field::latency: return std::to_string(entry.latency);
+
+        }
+
+        return {};
+
+    }
+
+    // adds one entry to the tally: ++counts[value of field]. a value not seen before starts at 0.
+    // counts is a map of vlaue of field -> number of times it appears, e.g. "404" -> 67
+    inline void tally (std::unordered_map<std::string, uint64_t>& counts, const LogEntry& entry, Field field)
+    {
+        ++counts[key_of(entry, field)];
     }
 
 }
